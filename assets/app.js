@@ -12,7 +12,7 @@ const GENDERS = { male:"男性", female:"女性", other:"その他" };
 const S = {
   people: [], unions: [], pos: {},
   set: { cardScale:1, fontScale:1, tint:true, maiden:true, age:true, degree:true,
-         autoLayout:true, packHidden:true },
+         autoLayout:true, packHidden:true, wareki:false, focus:true },
   flt: { q:"", surnames:{}, gender:{male:true,female:true,other:true}, deg:0, dead:true },
   sel: null, tab:"detail", view:{x:0,y:0,k:1}, sample:true, mode:"tree"
 };
@@ -31,9 +31,26 @@ const ch = ()=> Math.round(BASE_H * scl());
 /* ============================================================
    2. 日付ユーティリティ（年のみ・年月のみも許容）
    ============================================================ */
+const ERA = [["令和",2019,5,1,"R"],["平成",1989,1,8,"H"],["昭和",1926,12,25,"S"],["大正",1912,7,30,"T"],["明治",1868,1,25,"M"]];
+function eraOf(y, m, d){
+  const key = y*10000 + (m||12)*100 + (d||31);
+  for(const e of ERA) if(key >= e[1]*10000 + e[2]*100 + e[3]) return { name:e[0], n:y - e[1] + 1 };
+  return null;
+}
+function eraYearText(p){ const e = eraOf(p.y, p.m, p.d); return e ? e.name + (e.n === 1 ? "元" : e.n) : String(p.y); }
+
 function parseDate(v){
   if(!v) return null;
-  const t = String(v).trim().replace(/[年月]/g,"-").replace(/日/g,"").replace(/[./]/g,"-").replace(/-+$/,"");
+  let t = String(v).trim().replace(/[０-９]/g, c=> String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  /* 和暦（昭和60年8月30日・S60.8.30）は西暦に直してから読む */
+  const em = t.match(/^(明治|大正|昭和|平成|令和|[MTSHRmtshr])\s*(元|\d{1,2})(.*)$/);
+  if(em){
+    const key = em[1].length === 1 ? em[1].toUpperCase() : em[1];
+    const era = ERA.find(e=> e[0] === key || e[4] === key);
+    if(!era) return null;
+    t = (era[1] + (em[2] === "元" ? 1 : +em[2]) - 1) + em[3];
+  }
+  t = t.replace(/[年月]/g,"-").replace(/日/g,"").replace(/[./]/g,"-").replace(/\s+/g,"").replace(/-+$/,"");
   const m = t.match(/^(\d{3,4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?$/);
   if(!m) return null;
   const y = +m[1], mo = m[2]?+m[2]:null, d = m[3]?+m[3]:null;
@@ -44,6 +61,10 @@ function parseDate(v){
 function fmtDate(v){
   const p = parseDate(v); if(!p) return "";
   const z = n => String(n).padStart(2,"0");
+  if(S.set.wareki){
+    const y = eraYearText(p);
+    return p.prec===1 ? y+"年" : p.prec===2 ? y+"."+p.m : y+"."+p.m+"."+p.d;
+  }
   return p.prec===1 ? p.y+"年" : p.prec===2 ? p.y+"."+z(p.m) : p.y+"."+z(p.m)+"."+z(p.d);
 }
 function sortKey(v){
@@ -140,6 +161,7 @@ function save(){
   try{ localStorage.setItem(LS, JSON.stringify({
     people:S.people, unions:S.unions, pos:S.pos, set:S.set, view:S.view, sample:S.sample }));
   }catch(e){}
+  histMark();
 }
 function load(){
   let raw = null;
@@ -634,12 +656,23 @@ function symbol(g, size){
   return '<svg class="sym" viewBox="0 0 18 18" width="'+s+'" height="'+s+'" aria-hidden="true">'+(SYM[g]||SYM.other)+'</svg>';
 }
 
-let VIS = new Set(), KIN = new Map(), IX = null;
+let VIS = new Set(), KIN = new Map(), IX = null, LINE = null;
+
+/* 選んだ人物の直系（祖先をたどった線と、子孫へ下る線） */
+function lineage(id, ix){
+  const set = new Set([id]);
+  const up = [id];
+  while(up.length){ const c = up.pop(); for(const p of parentsOf(c, ix)) if(!set.has(p)){ set.add(p); up.push(p); } }
+  const down = [id];
+  while(down.length){ const c = down.pop(); for(const k of childrenOf(c, ix)) if(!set.has(k)){ set.add(k); down.push(k); } }
+  return set;
+}
 
 function recompute(){
   IX = index();
   VIS = visibleSet();
   KIN = S.sel ? kinship(S.sel, IX) : new Map();
+  LINE = (S.sel && S.set.focus && byId(S.sel)) ? lineage(S.sel, IX) : null;
 }
 
 function relayout(){
@@ -680,6 +713,7 @@ function renderNodes(){
     const pos = S.pos[p.id] || {x:0,y:0};
     const n = document.createElement("div");
     n.className = "node g-" + p.gender + (S.set.tint ? " tint" : "") + (S.sel===p.id ? " sel" : "")
+                + (LINE && !KIN.has(p.id) ? " faded" : "")
                 + (TL.on && !TL.silent && !TL.shown.has(p.id) ? " pop" : "");
     n.dataset.id = p.id;
     n.style.transform = "translate(" + pos.x + "px," + pos.y + "px)";
@@ -790,7 +824,7 @@ function wireData(){
       const g = geo(c); g.id = c; tops.push(g);
       minx = Math.min(minx, g.cx); maxx = Math.max(maxx, g.cx); topY = Math.min(topY, g.top);
     }
-    groups.push({ k:K, sx:sx, sy:sy, tops:tops, minx:minx, maxx:maxx, topY:topY, couple: ps.length===2 });
+    groups.push({ k:K, ps:ps, sx:sx, sy:sy, tops:tops, minx:minx, maxx:maxx, topY:topY, couple: ps.length===2 });
   }
 
   /* 横線（きょうだいバー）が同じ高さで重ならないよう、段ごとに車線を割り当てる */
@@ -822,6 +856,15 @@ function wireData(){
     parts.push({ t:"line", k:g.k+":bus", x1:Math.min(g.minx,g.sx), y1:busY, x2:Math.max(g.maxx,g.sx), y2:busY });
     for(const t of g.tops) parts.push({ t:"line", k:g.k+":c:"+t.id, x1:t.cx, y1:busY, x2:t.cx, y2:t.top });
     if(g.couple) parts.push({ t:"dot", k:g.k+":dot", x:g.sx, y:g.sy });
+    /* 直系にあたる親子は、親の接続点から子までを1本の太線でなぞる */
+    if(LINE && g.ps.some(x=> LINE.has(x))){
+      let any = false;
+      for(const t of g.tops) if(LINE.has(t.id)){
+        any = true;
+        parts.push({ t:"hl", pts:[[g.sx,g.sy],[g.sx,busY],[t.cx,busY],[t.cx,t.top]] });
+      }
+      if(any && g.couple) parts.push({ t:"hldot", x:g.sx, y:g.sy });
+    }
   }
   return parts;
 }
@@ -838,8 +881,16 @@ nodesEl.addEventListener("animationend", function(e){
 function renderWires(){
   const parts = wireData();
   const keys = new Set();
-  let s = "";
+  let s = "", top = "";
   for(const p of parts){
+    if(p.t === "hl"){
+      top += '<polyline class="hl" points="'+p.pts.map(q=> q[0].toFixed(1)+","+q[1].toFixed(1)).join(" ")+'"/>';
+      continue;
+    }
+    if(p.t === "hldot"){
+      top += '<circle class="join on" cx="'+p.x.toFixed(1)+'" cy="'+p.y.toFixed(1)+'" r="4.2"/>';
+      continue;
+    }
     if(p.k) keys.add(p.k);
     const fresh = TL.on && !TL.silent && p.k && !TL.wireKeys.has(p.k);
     if(p.t === "line"){
@@ -850,7 +901,8 @@ function renderWires(){
       s += '<circle class="join'+(fresh?" pop":"")+'" cx="'+p.x.toFixed(1)+'" cy="'+p.y.toFixed(1)+'" r="3.4"/>';
     }
   }
-  wires.innerHTML = s;
+  wires.innerHTML = s + top;
+  wires.classList.toggle("focus", !!LINE);
   TL.wireKeys = keys;
 }
 
@@ -1172,12 +1224,17 @@ function paneDetail(){
       '<div class="stat"><div><b>'+stats.people+'</b><span>人物</span></div>'+
       '<div><b>'+stats.gens+'</b><span>世代</span></div>'+
       '<div><b>'+stats.unions+'</b><span>婚姻</span></div></div>'+
-      '<div class="blank">カードをクリックすると、<br>その人物から見た<b>親等</b>が<br>周囲のカードに表示されます。</div>'+
-      '<div class="sect"><h3>操作</h3><p class="note">'+
-      'ドラッグ＝画面の移動　ホイール／ピンチ＝拡大縮小<br>' +
-      'カードは<b>選択してから</b>ドラッグすると個別に動かせます<br>' +
-      'ダブルクリック（ダブルタップ）＝編集<br>' +
-      '<code>+</code> <code>-</code> 拡大縮小　<code>0</code> 全体表示　<code>F</code> 自動整列</p></div>';
+      '<div class="blank">人物のカードを選ぶと、その人から見た<br><b>続柄と親等</b>がまわりのカードに出て、<br>直系の線が太くなります。</div>'+
+      '<div class="sect"><h3>操作</h3><div class="keys">'+
+        '<span>タップ</span><span>人物を選ぶ（もう一度で解除）</span>'+
+        '<span>ダブルタップ</span><span>詳細を開いて編集</span>'+
+        '<span>選んでからドラッグ</span><span>カードを動かす</span>'+
+        '<span>ホイール・ピンチ</span><span>拡大・縮小</span>'+
+        '<span><kbd>/</kbd></span><span>人物を検索して移動</span>'+
+        '<span><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd></span><span>となりの人物へ</span>'+
+        '<span><kbd>Ctrl</kbd><kbd>Z</kbd></span><span>元に戻す（<kbd>Y</kbd> でやり直す）</span>'+
+        '<span><kbd>F</kbd></span><span>自動整列して全体を表示</span>'+
+      '</div></div>';
     return;
   }
 
@@ -1292,7 +1349,7 @@ function paneFilter(){
   const names = Object.keys(counts).sort((a,b)=> counts[b]-counts[a] || a.localeCompare(b,"ja"));
   const sel = S.sel ? byId(S.sel) : null;
 
-  let html = '<div class="sect"><h3>検索</h3>'+
+  let html = '<div class="sect"><h3>名前で絞り込む</h3>'+
     '<input class="inp" id="q" placeholder="氏名・旧姓・メモ" value="'+esc(S.flt.q)+'"></div>';
 
   html += '<div class="sect"><h3>姓で絞り込む　'+names.length+'種</h3><div id="snlist">'+
@@ -1360,7 +1417,15 @@ function paneView(){
       '<label class="sw">性別で色分けする<input type="checkbox" id="v-tint"'+(S.set.tint?" checked":"")+'></label>'+
       '<label class="sw">旧姓を表示する<input type="checkbox" id="v-maiden"'+(S.set.maiden?" checked":"")+'></label>'+
       '<label class="sw">年齢・享年を表示する<input type="checkbox" id="v-age"'+(S.set.age?" checked":"")+'></label>'+
-      '<label class="sw">選択時に親等を表示する<input type="checkbox" id="v-deg"'+(S.set.degree?" checked":"")+'></label>'+
+      '<label class="sw">日付を和暦で表示する<input type="checkbox" id="v-wareki"'+(S.set.wareki?" checked":"")+'></label>'+
+    '</div>'+
+    '<div class="sect"><h3>人物を選んだとき</h3>'+
+      '<label class="sw">続柄と親等を表示する<input type="checkbox" id="v-deg"'+(S.set.degree?" checked":"")+'></label>'+
+      '<label class="sw">直系を太線で強調する<input type="checkbox" id="v-focus"'+(S.set.focus?" checked":"")+'></label>'+
+      '<p class="note" style="margin-top:8px">強調中は、選んだ人物と親族関係のないカードが薄くなります。</p>'+
+    '</div>'+
+    '<div class="sect"><h3>画面</h3>'+
+      '<label class="sw">黒い画面にする（ダークモード）<input type="checkbox" id="v-dark"'+(isDark()?" checked":"")+'></label>'+
     '</div>'+
     '<div class="sect"><h3>配置</h3>'+
       '<label class="sw">変更したら自動で整列する<input type="checkbox" id="v-auto"'+(S.set.autoLayout?" checked":"")+'></label>'+
@@ -1383,7 +1448,9 @@ function paneView(){
     S.set[key] = this.checked; commit({ layout:!!relay });
   });
   tog("v-tint","tint"); tog("v-maiden","maiden"); tog("v-age","age"); tog("v-deg","degree");
+  tog("v-wareki","wareki"); tog("v-focus","focus");
   tog("v-auto","autoLayout");
+  document.getElementById("v-dark").addEventListener("change", function(){ setTheme(this.checked ? "dark" : "light"); });
   document.getElementById("v-arrange").onclick = ()=>{ relayout(); render(); save(); fitView(true); };
 }
 
@@ -1391,9 +1458,9 @@ function paneView(){
 function paneData(){
   pane.innerHTML =
     '<div class="sect"><h3>エクスポート</h3>'+
-      '<p class="note" style="margin-bottom:9px">家系図の全データ（人物・続柄・配置・表示設定）を書き出します。JSON はこのアプリに読み込み直せます。</p>'+
-      '<div class="mini"><button id="ex-json">JSON で保存</button><button id="ex-svg">SVG で保存</button></div>'+
-      '<div class="mini"><button id="ex-copy">JSON をコピー</button></div>'+
+      '<p class="note" style="margin-bottom:10px"><b>画像</b>は見せる・印刷する用、<b>JSON</b> はこのアプリに読み込み直せるバックアップです。</p>'+
+      '<div class="mini"><button id="ex-png">画像（PNG）で保存</button><button id="ex-svg">SVG で保存</button></div>'+
+      '<div class="mini"><button id="ex-json">JSON で保存</button><button id="ex-copy">JSON をコピー</button></div>'+
       '<div id="ex-msg"></div></div>'+
     '<div class="sect"><h3>インポート</h3>'+
       '<p class="note" style="margin-bottom:9px">JSON ファイルを選ぶか、下に貼り付けて読み込みます。旧形式（<code>parents</code>／<code>spouses</code>／<code>children</code> を持つ配列）にも対応します。</p>'+
@@ -1413,6 +1480,9 @@ function paneData(){
   document.getElementById("ex-json").onclick = function(){
     const name = "kakeizu-" + new Date().toISOString().slice(0,10) + ".json";
     saveFile(name, JSON.stringify(exportObj(), null, 2), exm);
+  };
+  document.getElementById("ex-png").onclick = function(){
+    savePNG("kakeizu-" + new Date().toISOString().slice(0,10) + ".png", exm);
   };
   document.getElementById("ex-svg").onclick = function(){
     const name = "kakeizu-" + new Date().toISOString().slice(0,10) + ".svg";
@@ -1440,15 +1510,17 @@ function paneData(){
     runImport(t, imm);
   };
   document.getElementById("d-sample").onclick = function(){
-    if(!confirm("いまのデータを破棄してサンプルを読み込みます。よろしいですか？")) return;
-    const d = sampleData(); S.people = d.people; S.unions = d.unions; S.pos = {}; S.sel = null; S.sample = true;
-    S.flt = { q:"", surnames:{}, gender:{male:true,female:true,other:true}, deg:0, dead:true };
-    recompute(); relayout(); render(); save(); fitView(true);
+    ask("サンプルを読み込む", "いまの家系図をサンプルの家系図に置き換えます。<br>あとから「元に戻す」で取り消せます。", "読み込む", false, function(){
+      const d = sampleData(); S.people = d.people; S.unions = d.unions; S.pos = {}; S.sel = null; S.sample = true;
+      S.flt = { q:"", surnames:{}, gender:{male:true,female:true,other:true}, deg:0, dead:true };
+      recompute(); relayout(); render(); save(); fitView(true);
+    });
   };
   document.getElementById("d-clear").onclick = function(){
-    if(!confirm("すべての人物を削除して新規作成します。元に戻せません。よろしいですか？")) return;
-    S.people = []; S.unions = []; S.pos = {}; S.sel = null; S.sample = false;
-    recompute(); render(); save();
+    ask("全部消して新規作成", "家系図の人物をすべて削除します。<br>あとから「元に戻す」で取り消せます。", "すべて削除", true, function(){
+      S.people = []; S.unions = []; S.pos = {}; S.sel = null; S.sample = false;
+      recompute(); render(); save();
+    });
   };
 
   function runImport(text, box){
@@ -1467,16 +1539,42 @@ function paneData(){
 
 /* ---------- ファイル保存 ---------- */
 const MIME = { json:"application/json", svg:"image/svg+xml", txt:"text/plain" };
+function downloadBlob(filename, blob){
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; a.rel = "noopener";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=> URL.revokeObjectURL(url), 8000);
+}
+/* 家系図を画像（PNG）にする。SVG を一度描いてからキャンバスへ写す */
+function savePNG(filename, box){
+  const show = (cls,t)=>{ if(box) box.innerHTML = '<div class="msg '+cls+'">'+esc(t)+'</div>'; };
+  const svg = buildSVG();
+  const m = svg.match(/width="(\d+)" height="(\d+)"/);
+  if(!m){ show("err","画像を作れませんでした"); return; }
+  const w = +m[1], h = +m[2];
+  const scale = Math.min(2, Math.sqrt(16000000 / (w*h)));    /* 端末の上限を超えない範囲で高精細に */
+  const img = new Image();
+  img.onload = function(){
+    try{
+      const c = document.createElement("canvas");
+      c.width = Math.round(w*scale); c.height = Math.round(h*scale);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      c.toBlob(function(b){
+        if(!b){ show("err","画像を作れませんでした。SVG での保存をお試しください"); return; }
+        downloadBlob(filename, b);
+        show("ok", filename + " をダウンロードしました（" + c.width + "×" + c.height + "）");
+      }, "image/png");
+    }catch(e){ show("err","画像を作れませんでした。SVG での保存をお試しください"); }
+  };
+  img.onerror = ()=> show("err","画像を作れませんでした。SVG での保存をお試しください");
+  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
 async function saveFile(filename, text, box){
   const show = (cls,t)=>{ if(box) box.innerHTML = '<div class="msg '+cls+'">'+esc(t)+'</div>'; };
   const ext = (filename.split(".").pop()||"txt").toLowerCase();
   try{
-    const blob = new Blob([text], { type:(MIME[ext]||"application/octet-stream") + ";charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = filename; a.rel = "noopener";
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(()=> URL.revokeObjectURL(url), 8000);
+    downloadBlob(filename, new Blob([text], { type:(MIME[ext]||"application/octet-stream") + ";charset=utf-8" }));
     show("ok", filename + " をダウンロードしました");
   }catch(e){
     try{
@@ -1503,16 +1601,19 @@ function buildSVG(){
   const bb = bounds() || { x:0, y:0, w:200, h:100 };
   const ox = -bb.x + pad, oy = -bb.y + pad;
   const X = v => (v+ox).toFixed(1), Y = v => (v+oy).toFixed(1);
-  const col = { ink:"#131A21", ink2:"#4A5867", ink3:"#7C8B9A", line:"#AAB7C4", edge:"#41556B", bg:"#FFFFFF",
-                male:"#2C5F8A", female:"#96375A", other:"#4F6B4A" };
-  const tint = { male:"#E4EDF5", female:"#F7E4EB", other:"#E7EEE5" };
+  const col = { ink:"#0D0D0D", ink2:"#454545", ink3:"#737373", line:"#BDBDBD", edge:"#1F1F1F", bg:"#FFFFFF",
+                male:"#2A6BE0", female:"#DE3F79", other:"#6E6E6E" };
+  const tint = { male:"#E9F1FF", female:"#FFEAF2", other:"#F0F0F0" };
+  const tline = { male:"#A6C5F8", female:"#F5ABC7", other:"#C4C4C4" };
   let s = '<svg xmlns="http://www.w3.org/2000/svg" width="'+Math.round(bb.w+pad*2)+'" height="'+Math.round(bb.h+pad*2)+
           '" viewBox="0 0 '+Math.round(bb.w+pad*2)+' '+Math.round(bb.h+pad*2)+'" font-family="Hiragino Kaku Gothic ProN, Yu Gothic, Meiryo, sans-serif">';
   s += '<rect width="100%" height="100%" fill="'+col.bg+'"/>';
-  s += '<g stroke="'+col.edge+'" stroke-width="1.7" fill="none">';
-  for(const p of wireData()){
-    if(p.t==="line") s += '<line x1="'+X(p.x1)+'" y1="'+Y(p.y1)+'" x2="'+X(p.x2)+'" y2="'+Y(p.y2)+'"'+(p.dash?' stroke-dasharray="7 5"':'')+'/>';
-    else s += '<circle cx="'+X(p.x)+'" cy="'+Y(p.y)+'" r="3.4" fill="'+col.bg+'"/>';
+  s += '<g stroke="'+col.edge+'" stroke-width="1.6" stroke-linecap="round" fill="none">';
+  const keepLine = LINE; LINE = null;            /* 書き出しには選択中の強調を持ち込まない */
+  const wparts = wireData(); LINE = keepLine;
+  for(const p of wparts){
+    if(p.t==="line") s += '<line x1="'+X(p.x1)+'" y1="'+Y(p.y1)+'" x2="'+X(p.x2)+'" y2="'+Y(p.y2)+'"'+(p.dash?' stroke-dasharray="7 6"':'')+'/>';
+    else if(p.t==="dot") s += '<circle cx="'+X(p.x)+'" cy="'+Y(p.y)+'" r="3.4" fill="'+col.bg+'"/>';
   }
   s += '</g>';
   for(const p of S.people){
@@ -1520,10 +1621,10 @@ function buildSVG(){
     const q = S.pos[p.id]; if(!q) continue;
     const g = p.gender, c = col[g] || col.other;
     s += '<g transform="translate('+X(q.x)+','+Y(q.y)+')">';
-    s += '<rect width="'+W+'" height="'+H+'" rx="3" fill="'+(S.set.tint?tint[g]:col.bg)+'" stroke="'+(S.sel===p.id?"#B93A22":col.line)+'" stroke-width="1.5"/>';
+    s += '<rect width="'+W+'" height="'+H+'" rx="12" fill="'+(S.set.tint?tint[g]:col.bg)+'" stroke="'+(S.set.tint?(tline[g]||tline.other):col.line)+'" stroke-width="1.5"/>';
     const sy = H/2 - F*0.75, ss = F*1.5;
-    if(g==="male") s += '<rect x="'+(F*0.72)+'" y="'+sy+'" width="'+ss+'" height="'+ss+'" rx="1" fill="none" stroke="'+c+'" stroke-width="1.6"/>';
-    else if(g==="female") s += '<circle cx="'+(F*0.72+ss/2)+'" cy="'+(sy+ss/2)+'" r="'+(ss/2)+'" fill="none" stroke="'+c+'" stroke-width="1.6"/>';
+    if(g==="male") s += '<rect x="'+(F*0.72)+'" y="'+sy+'" width="'+ss+'" height="'+ss+'" rx="1.5" fill="'+c+'" stroke="'+c+'" stroke-width="1.6"/>';
+    else if(g==="female") s += '<circle cx="'+(F*0.72+ss/2)+'" cy="'+(sy+ss/2)+'" r="'+(ss/2)+'" fill="'+c+'" stroke="'+c+'" stroke-width="1.6"/>';
     else s += '<path d="M'+(F*0.72+ss/2)+' '+sy+' L'+(F*0.72+ss)+' '+(sy+ss/2)+' L'+(F*0.72+ss/2)+' '+(sy+ss)+' L'+(F*0.72)+' '+(sy+ss/2)+' Z" fill="none" stroke="'+c+'" stroke-width="1.6"/>';
     const tx = F*0.72 + ss + F*0.62;
     let ty = H/2 - F*0.5;
@@ -1552,7 +1653,7 @@ function buildSVG(){
     for(const row of rows){
       ty += row.lh;
       s += '<text x="'+tx+'" y="'+(ty - row.lh*0.22).toFixed(1)+'" font-size="'+row.size.toFixed(1)+'"'+
-           (row.bold ? ' font-weight="600" font-family="Hiragino Mincho ProN, Yu Mincho, serif"' : '')+
+           (row.bold ? ' font-weight="700" font-family="Shippori Mincho, Hiragino Mincho ProN, Yu Mincho, serif"' : '')+
            ' fill="'+row.c+'">'+esc(row.t)+'</text>';
     }
     s += '</g>';
@@ -1576,6 +1677,14 @@ function openModal(title, bodyHTML, footHTML){
   if(first) setTimeout(()=> first.focus(), 20);
 }
 
+/* はい／いいえの確認 */
+function ask(title, html, okLabel, danger, fn){
+  openModal(title, '<p class="lead">'+html+'</p>',
+    '<button class="btn" data-close>キャンセル</button>'+
+    '<button class="btn '+(danger?"danger":"primary")+'" id="ask-ok">'+esc(okLabel)+'</button>');
+  modal.querySelector("#ask-ok").onclick = function(){ closeModal(); fn(); };
+}
+
 const REL_LABEL = { parent:"親", spouse:"配偶者", child:"子", sibling:"きょうだい", solo:"人物" };
 
 function personForm(pre){
@@ -1588,7 +1697,7 @@ function personForm(pre){
       '<svg viewBox="0 0 18 18">'+SYM[g]+'</svg>'+GENDERS[g]+'</button>').join("")+'</div></div>'+
     '<div class="row2"><div class="field"><label>生年月日</label><input class="inp mono" id="n-birth" placeholder="1955-01-30" value="'+esc(p.birth||"")+'"></div>'+
     '<div class="field"><label>没年月日</label><input class="inp mono" id="n-death" placeholder="空欄可" value="'+esc(p.death||"")+'"></div></div>'+
-    '<p class="note" style="margin-top:10px">日付は <code>1955</code> や <code>1955-01</code> のように分かる範囲だけでも入力できます。</p>';
+    '<p class="note" style="margin-top:10px">日付は <code>1955</code> のように分かる範囲だけでも、<code>昭和30年1月30日</code>・<code>S30.1.30</code> のような和暦でも入力できます。</p>';
 }
 function readPersonForm(){
   const g = modal.querySelector('#n-gender [aria-pressed="true"]');
@@ -1649,7 +1758,7 @@ function openAddDialog(baseId, type){
     centerOn(S.sel, true);
   };
   modal.querySelector(".dlg").addEventListener("keydown", function(e){
-    if(e.key === "Enter" && e.target.tagName === "INPUT"){
+    if(e.key === "Enter" && !e.isComposing && e.target.tagName === "INPUT"){
       e.preventDefault();
       const ok = modal.querySelector("#n-ok"); if(ok) ok.click();
     }
@@ -1726,7 +1835,7 @@ function openLinkDialog(baseId){
 function confirmDelete(id){
   const p = byId(id); if(!p) return;
   openModal("人物を削除",
-    '<p class="lead"><b>'+esc(fullName(p))+'</b> を家系図から削除します。<br>この人物に繋がる線もすべて外れます。元に戻せません。</p>',
+    '<p class="lead"><b>'+esc(fullName(p))+'</b> を家系図から削除します。<br>この人物に繋がる線もすべて外れます。<br>あとから「元に戻す」で取り消せます。</p>',
     '<button class="btn" data-close>キャンセル</button><button class="btn danger" id="del-ok">削除する</button>');
   modal.querySelector("#del-ok").onclick = function(){ closeModal(); removePerson(id); toast("削除しました"); };
 }
@@ -1790,30 +1899,72 @@ syncRailBtn();
 document.getElementById("selbar-name").onclick = function(){ if(S.sel) openPersonDialog(S.sel); };
 document.getElementById("selbar-x").onclick = function(){ select(null); };
 
-const themeBtn = document.getElementById("b-theme");
-themeBtn.onclick = function(){
+function isDark(){
   const cur = document.documentElement.getAttribute("data-theme");
-  const dark = cur ? cur === "dark"
-    : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  document.documentElement.setAttribute("data-theme", dark ? "light" : "dark");
-  try{ localStorage.setItem(LS+"-theme", dark ? "light" : "dark"); }catch(e){}
-};
+  return cur ? cur === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+}
+function setTheme(t){
+  document.documentElement.setAttribute("data-theme", t);
+  try{ localStorage.setItem(LS+"-theme", t); }catch(e){}
+  const sw = document.getElementById("v-dark"); if(sw) sw.checked = t === "dark";
+}
+document.getElementById("b-theme").onclick = function(){ setTheme(isDark() ? "light" : "dark"); };
 try{ const t = localStorage.getItem(LS+"-theme"); if(t) document.documentElement.setAttribute("data-theme", t); }catch(e){}
 
+/* 矢印キー：上＝親、下＝子、左右＝同じ段のとなり。選択が無ければ画面を動かす */
+function navigate(dir){
+  if(!S.sel){
+    const d = { left:[90,0], right:[-90,0], up:[0,90], down:[0,-90] }[dir];
+    setView({ k:S.view.k, x:S.view.x + d[0], y:S.view.y + d[1] }, true);
+    return;
+  }
+  const shown = id => VIS.has(id) && tlShown(id);
+  const cur = geo(S.sel);
+  let pool = null;
+  if(dir === "up") pool = parentsOf(S.sel, IX).filter(shown);
+  if(dir === "down") pool = childrenOf(S.sel, IX).filter(shown);
+  if(!pool || !pool.length) pool = S.people.map(p=> p.id).filter(id=> id !== S.sel && shown(id));
+  let best = null, score = Infinity;
+  for(const id of pool){
+    const g = geo(id), dx = g.cx - cur.cx, dy = g.cy - cur.cy;
+    let main, cross;
+    if(dir === "left"){ if(dx > -2) continue; main = -dx; cross = Math.abs(dy); }
+    else if(dir === "right"){ if(dx < 2) continue; main = dx; cross = Math.abs(dy); }
+    else if(dir === "up"){ if(dy > -2) continue; main = -dy; cross = Math.abs(dx); }
+    else { if(dy < 2) continue; main = dy; cross = Math.abs(dx); }
+    const sc = main + cross * (dir === "left" || dir === "right" ? 4 : 1.2);
+    if(sc < score){ score = sc; best = id; }
+  }
+  if(best){ select(best); centerOn(best, true); }
+}
+
 document.addEventListener("keydown", function(e){
+  if(e.isComposing) return;
   if(e.key === "Escape"){ if(modal.firstChild){ closeModal(); return; } if(S.sel) select(null); return; }
   const el = e.target, tag = (el.tagName||"").toLowerCase();
   const typing = tag === "textarea" || tag === "select" ||
     (tag === "input" && !/^(checkbox|radio|range|button|submit|reset|file)$/i.test(el.type || "text"));
   if(typing) return;
-  if(e.metaKey || e.ctrlKey) return;
+  if(e.metaKey || e.ctrlKey){
+    const k = (e.key||"").toLowerCase();
+    if(k === "z"){ e.preventDefault(); if(e.shiftKey) redo(); else undo(); }
+    else if(k === "y"){ e.preventDefault(); redo(); }
+    else if(k === "k"){ e.preventDefault(); openFind(); }
+    return;
+  }
+  if(modal.firstChild) return;                 /* ダイアログ表示中はショートカットを止める */
   if(e.key === "1"){ e.preventDefault(); setMode("tree"); return; }
   if(e.key === "2"){ e.preventDefault(); setMode("age"); return; }
   if(S.mode !== "tree") return;
-  if(e.key === "+" || e.key === "=") { e.preventDefault(); zoomBy(1.25); }
+  if(e.key === "/"){ e.preventDefault(); openFind(); }
+  else if(e.key === "+" || e.key === "=") { e.preventDefault(); zoomBy(1.25); }
   else if(e.key === "-" || e.key === "_"){ e.preventDefault(); zoomBy(1/1.25); }
   else if(e.key === "0"){ e.preventDefault(); fitView(true); }
   else if(e.key === "f" || e.key === "F"){ e.preventDefault(); relayout(); render(); save(); fitView(true); }
+  else if(e.key === "ArrowLeft"){ e.preventDefault(); navigate("left"); }
+  else if(e.key === "ArrowRight"){ e.preventDefault(); navigate("right"); }
+  else if(e.key === "ArrowUp"){ e.preventDefault(); navigate("up"); }
+  else if(e.key === "ArrowDown"){ e.preventDefault(); navigate("down"); }
   else if((e.key === "Delete" || e.key === "Backspace") && S.sel){ e.preventDefault(); confirmDelete(S.sel); }
 });
 
@@ -1863,6 +2014,7 @@ function ageClean(groups){
 }
 function ageSave(){
   try{ localStorage.setItem(AGE_LS, JSON.stringify(A.groups)); }catch(e){}
+  histMark();
 }
 
 /* ---------- 日付ユーティリティ ---------- */
@@ -1881,7 +2033,7 @@ function ageOfDob(dob){
 }
 function fmtJa(dob){
   const p = parseDate(dob); if(!p) return "";
-  return p.y + "年" + (p.m || 1) + "月" + (p.d || 1) + "日";
+  return (S.set.wareki ? eraYearText(p) : p.y) + "年" + (p.m || 1) + "月" + (p.d || 1) + "日";
 }
 function daysToBirthday(dob){
   const p = parseDate(dob); if(!p) return null;
@@ -2268,7 +2420,7 @@ function ageBind(){
   const nm = document.getElementById("a-name");
   if(nm){
     nm.addEventListener("input", ageSyncAdd);
-    nm.addEventListener("keydown", function(e){ if(e.key === "Enter"){ e.preventDefault(); ageAddPerson(); } });
+    nm.addEventListener("keydown", function(e){ if(e.key === "Enter" && !e.isComposing){ e.preventDefault(); ageAddPerson(); } });
   }
   document.getElementById("a-add").onclick = ageAddPerson;
   ageSyncAdd();
@@ -2388,7 +2540,7 @@ function ageDeletePerson(gid, pid){
   const g = ageGroup(gid); if(!g) return;
   const p = g.people.find(x=> x.id === pid); if(!p) return;
   openModal("メンバーを削除",
-    '<p class="lead"><b>'+esc(p.name)+'</b> を「'+esc(g.name)+'」から削除します。元に戻せません。</p>',
+    '<p class="lead"><b>'+esc(p.name)+'</b> を「'+esc(g.name)+'」から削除します。あとから「元に戻す」で取り消せます。</p>',
     '<button class="btn" data-close>キャンセル</button><button class="btn danger" id="ad-ok">削除する</button>');
   modal.querySelector("#ad-ok").onclick = function(){
     g.people = g.people.filter(x=> x.id !== pid);
@@ -2414,7 +2566,7 @@ function ageGroupDialog(kind){
     closeModal(); ageSave(); ageRender();
   };
   modal.querySelector("#ag-ok").onclick = ok;
-  inp.addEventListener("keydown", e=>{ if(e.key === "Enter"){ e.preventDefault(); ok(); } });
+  inp.addEventListener("keydown", e=>{ if(e.key === "Enter" && !e.isComposing){ e.preventDefault(); ok(); } });
 }
 
 function ageDeleteGroup(gid){
@@ -2422,7 +2574,7 @@ function ageDeleteGroup(gid){
   const g = ageGroup(gid); if(!g) return;
   if(A.groups.length <= 1){ toastAge("最後のリストは削除できません"); return; }
   openModal("リストを削除",
-    '<p class="lead">「<b>'+esc(g.name)+'</b>」と、その中の '+g.people.length+' 名を削除します。元に戻せません。</p>',
+    '<p class="lead">「<b>'+esc(g.name)+'</b>」と、その中の '+g.people.length+' 名を削除します。あとから「元に戻す」で取り消せます。</p>',
     '<button class="btn" data-close>キャンセル</button><button class="btn danger" id="agd-ok">削除する</button>');
   modal.querySelector("#agd-ok").onclick = function(){
     A.groups = A.groups.filter(x=> x.id !== gid);
@@ -2591,7 +2743,9 @@ function tlBornIn(year){
 function tlUpdateUI(){
   document.getElementById("tl-year").textContent = TL.year;
   const born = tlBornIn(TL.year);
-  document.getElementById("tl-note").textContent = born.length ? born.map(fullName).join("・") + " 誕生" : "";
+  const era = eraOf(TL.year);
+  document.getElementById("tl-note").textContent =
+    (era ? era.name + (era.n === 1 ? "元" : era.n) + "年" : "") + (born.length ? "　" + born.map(fullName).join("・") + " 誕生" : "");
   const r = document.getElementById("tl-range");
   r.min = TL.min; r.max = TL.max; r.value = TL.year;
   document.getElementById("tlbar").classList.toggle("playing", TL.playing);
@@ -2687,6 +2841,120 @@ document.getElementById("modes").addEventListener("click", function(e){
   setMode(b.dataset.mode);
 });
 document.getElementById("b-age-data").onclick = openAgeData;
+/* ============================================================
+   18. 人物検索
+   名前・旧姓・メモから探して、その人物を選択・中央表示する。
+   ============================================================ */
+function openFind(){
+  if(S.mode !== "tree") setMode("tree");
+  const all = S.people.slice().sort((a,b)=> sortKey(a.birth).localeCompare(sortKey(b.birth)));
+  const norm = t => String(t||"").toLowerCase().replace(/[\s　]+/g,"");
+  modal.innerHTML = '<div class="scrim find"><div class="finder" role="dialog" aria-modal="true" aria-label="人物を検索">'+
+    '<div class="findbox"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.4"/><path d="m10.4 10.4 3.2 3.2"/></svg>'+
+    '<input id="find-q" placeholder="名前・旧姓・メモで検索" autocomplete="off" enterkeyhint="search"><kbd>Esc</kbd></div>'+
+    '<div class="findlist" id="find-list"></div>'+
+    '<div class="findfoot"><span><kbd>↑</kbd><kbd>↓</kbd>選ぶ</span><span><kbd>Enter</kbd>その人物へ移動</span></div>'+
+    '</div></div>';
+  const q = modal.querySelector("#find-q"), list = modal.querySelector("#find-list");
+  let hits = [], act = 0;
+  const draw = ()=>{
+    const key = norm(q.value);
+    hits = all.filter(p=> !key || [p.surname + p.given, p.maiden, p.note].map(norm).join("|").indexOf(key) >= 0);
+    act = clamp(act, 0, Math.max(0, hits.length - 1));
+    if(!hits.length){
+      list.innerHTML = '<div class="fnone">'+(all.length ? '「'+esc(q.value)+'」に当てはまる人物はいません' : 'まだ人物がいません')+'</div>';
+      return;
+    }
+    list.innerHTML = hits.map((p,i)=>{
+      const rel = KIN.get(p.id);
+      const dt = (fmtDate(p.birth) || "生年不明") + (isDead(p) ? " – " + (fmtDate(p.death) || "?") : "");
+      return '<button class="fitem'+(i===act?" act":"")+'" data-id="'+p.id+'">'+
+        '<span class="g-'+p.gender+'" style="display:flex">'+symbol(p.gender,16)+'</span>'+
+        '<span><span class="fn">'+esc(fullName(p))+(p.maiden ? '<small>旧姓 '+esc(p.maiden)+'</small>' : '')+'</span>'+
+        '<span class="fd">'+esc(dt)+(VIS.has(p.id) ? "" : "　フィルタで非表示")+'</span></span>'+
+        (rel ? '<span class="fr">'+esc(rel.label)+'</span>' : '<span></span>')+'</button>';
+    }).join("");
+    const el = list.querySelector(".act"); if(el) el.scrollIntoView({ block:"nearest" });
+  };
+  const go = id=>{
+    closeModal();
+    if(TL.on) tlStop();
+    if(!VIS.has(id)){
+      S.flt = { q:"", surnames:{}, gender:{male:true,female:true,other:true}, deg:0, dead:true };
+      commit({ layout:true });
+      toast("フィルタを解除して表示しました");
+    }
+    select(id); centerOn(id, true);
+  };
+  q.addEventListener("input", ()=>{ act = 0; draw(); });
+  q.addEventListener("keydown", e=>{
+    if(e.isComposing) return;
+    if(e.key === "ArrowDown"){ e.preventDefault(); act = Math.min(hits.length - 1, act + 1); draw(); }
+    else if(e.key === "ArrowUp"){ e.preventDefault(); act = Math.max(0, act - 1); draw(); }
+    else if(e.key === "Enter"){ e.preventDefault(); if(hits[act]) go(hits[act].id); }
+  });
+  list.addEventListener("click", e=>{ const b = e.target.closest(".fitem"); if(b) go(b.dataset.id); });
+  list.addEventListener("pointermove", e=>{
+    const b = e.target.closest(".fitem"); if(!b || b.classList.contains("act")) return;
+    const cur = list.querySelector(".act"); if(cur) cur.classList.remove("act");
+    b.classList.add("act"); act = hits.findIndex(p=> p.id === b.dataset.id);
+  });
+  modal.querySelector(".scrim").addEventListener("mousedown", function(e){ if(e.target === this) closeModal(); });
+  draw();
+  setTimeout(()=> q.focus(), 20);
+}
+document.getElementById("b-find").onclick = openFind;
+
+/* ============================================================
+   19. 元に戻す／やり直す
+   保存のたびに「直前の状態」を積む方式。家系図と年齢管理の両方を1本の履歴で扱う。
+   続けざまの変更（文字入力など）は1手にまとめる。
+   ============================================================ */
+const H = { undo:[], redo:[], last:null, at:0, lock:false, MAX:100 };
+function histSnap(){ return JSON.stringify({ people:S.people, unions:S.unions, pos:S.pos, groups:A.groups }); }
+function histSync(){
+  [["b-undo",H.undo],["c-undo",H.undo],["b-redo",H.redo],["c-redo",H.redo]].forEach(x=>{
+    const b = document.getElementById(x[0]); if(b) b.disabled = !x[1].length;
+  });
+}
+function histMark(){
+  if(H.lock || H.last == null) return;
+  const cur = histSnap();
+  if(cur === H.last) return;
+  const now = Date.now();
+  if(!H.undo.length || now - H.at > 900){ H.undo.push(H.last); if(H.undo.length > H.MAX) H.undo.shift(); }
+  H.redo = []; H.last = cur; H.at = now;
+  histSync();
+}
+function histApply(snap){
+  if(TL.on) tlStop();
+  const d = JSON.parse(snap);
+  H.lock = true;
+  S.people = d.people || []; S.unions = d.unions || []; S.pos = d.pos || {}; A.groups = d.groups || [];
+  if(S.sel && !byId(S.sel)) S.sel = null;
+  if(A.active !== ALL_ID && A.active !== TREE_ID && !A.groups.some(g=> g.id === A.active)) A.active = ALL_ID;
+  closeModal();
+  recompute(); render(); save(); ageSave();
+  if(S.mode === "age") ageRender();
+  H.lock = false;
+  H.last = histSnap(); H.at = 0;
+  histSync();
+}
+function undo(){
+  if(!H.undo.length){ toast("これ以上は戻せません"); return; }
+  H.redo.push(histSnap());
+  histApply(H.undo.pop());
+  toast("元に戻しました");
+}
+function redo(){
+  if(!H.redo.length){ toast("やり直す操作はありません"); return; }
+  H.undo.push(histSnap());
+  histApply(H.redo.pop());
+  toast("やり直しました");
+}
+["b-undo","c-undo"].forEach(id=>{ document.getElementById(id).onclick = undo; });
+["b-redo","c-redo"].forEach(id=>{ document.getElementById(id).onclick = redo; });
+
 /* ---- 起動 ---- */
 const restored = load();
 recompute();
@@ -2700,5 +2968,7 @@ let startMode = "tree";
 try{ const m = localStorage.getItem(LS + "-mode"); if(m === "age") startMode = "age"; }catch(e){}
 setMode(startMode);
 window.addEventListener("beforeunload", ageSave);
+H.last = histSnap();          /* ここから先の変更を履歴に積む */
+histSync();
 
 })();
