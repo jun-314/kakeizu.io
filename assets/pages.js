@@ -194,4 +194,5 @@ function logQuiz(n){
   drawChrome(); far = level(S.view.k); refresh(); if(S.mode !== "tree") S._fit = refit; else if(refit) fit(false); else applyView();
   H.last = snap(); histUI(); if(!r.fresh) save();
   if("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(()=>{});
+  window.kzReady = true;
 })();

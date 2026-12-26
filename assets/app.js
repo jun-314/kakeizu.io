@@ -3,6 +3,8 @@
    （年齢管理・記録の画面は pages.js、計算は core.js）
    ============================================================ */
 "use strict";
+/* スマホに古い index.html が残っていると core.js が読まれない。そのときは最新のページを取り直す（1回だけ） */
+if(typeof KZ === "undefined"){ try{ if(!sessionStorage.getItem("kz-fix")){ sessionStorage.setItem("kz-fix", "1"); fetch(location.href, { cache:"reload" }).then(()=> location.reload()); } }catch(e){} }
 
 /* ============================================================
    1. 状態
@@ -28,6 +30,7 @@ const el = id => document.getElementById(id);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, m=> ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
 const uid = p => p + Math.random().toString(36).slice(2, 10);
 const clamp = (v, a, b)=> v < a ? a : v > b ? b : v;
+const isLow = ()=> matchMedia("(max-height:480px) and (min-width:761px)").matches;      /* 横向きのスマホ。道具を左端に縦に並べる */
 const isPhone = ()=> matchMedia("(max-width:760px)").matches;
 const calm = ()=> matchMedia("(prefers-reduced-motion:reduce)").matches;
 
@@ -227,7 +230,7 @@ function select(id, o){
   if(S.mode === "tree") drawTree();
   if(S.sel){
     if(P.open && P.kind !== "person"){ if(isPhone()) closePanel(); }
-    if(o.panel || (!isPhone() && P.auto)) openPanel("person");
+    if(o.panel || (!isPhone() && !isLow() && P.auto)) openPanel("person");
     else if(P.open && P.kind === "person") drawPanel();
     if(o.center !== false) centerOn(S.sel);
   }else if(P.open && P.kind === "person") closePanel(true);
@@ -342,6 +345,7 @@ function drawTree(from){
   if(!VIS.size) el("empty").innerHTML = S.people.length ? '<p>条件に合う人物がいません</p><button class="btn" data-act="flt-clear">絞り込みを解除</button>'
     : '<p class="big">家系図をつくりましょう</p><p>まずはあなた自身を登録してください。<br>そこから親・配偶者・子を足していけます。</p><button class="btn primary" data-act="add">自分を登録する</button>';
 }
+const at2 = q => "translate(" + q.x + "px," + q.y + "px)";     /* translate 単独の指定は古いスマホで効かない */
 function drawNodes(from){
   const now = TL.on ? { y:TL.year, m:12, d:31, prec:3 } : null, frag = document.createDocumentFragment(), anim = from && !calm() && VIS.size < 260;
   const next = new Set();
@@ -353,15 +357,15 @@ function drawNodes(from){
     n.className = "node " + p.gender + (S.set.tint ? " tint" : "") + (gone ? " dead" : "") + (S.sel === p.id ? " sel" : "") + (LINE && !KIN.has(p.id) ? " dim" : "")
       + (PAIR.on ? (PAIR.path.has(p.id) ? " onpath" : PAIR.path.size ? " dim" : "") + (p.id === PAIR.a || p.id === PAIR.b ? " end" : "") : "") + (TL.on && TL.live && !TL.seen.has(p.id) ? " pop" : "");
     n.dataset.id = p.id; n.innerHTML = nodeHTML(pp, now);
-    n.style.translate = q.x + "px " + q.y + "px";
+    n.style.transform = at2(q);
     if(anim){
       const o = from[p.id];
       if(!o) n.classList.add("pop");
-      else if(o.x !== q.x || o.y !== q.y) n.animate([{ translate:o.x + "px " + o.y + "px" }, { translate:q.x + "px " + q.y + "px" }], { duration:380, easing:"cubic-bezier(.2,.8,.2,1)" });
+      else if(o.x !== q.x || o.y !== q.y) n.animate([{ transform:at2(o) }, { transform:at2(q) }], { duration:380, easing:"cubic-bezier(.2,.8,.2,1)" });
     }
     frag.appendChild(n);
   }
-  TL.seen = next; nodesEl.replaceChildren(frag);
+  TL.seen = next; nodesEl.textContent = ""; nodesEl.appendChild(frag);
   if(anim){ wiresEl.classList.remove("in"); void wiresEl.getBoundingClientRect(); wiresEl.classList.add("in"); }
 }
 let wireSeen = new Set();
@@ -388,6 +392,7 @@ function drawWires(){
 /* 重なっている部品を除いた、実際に見えている範囲 */
 function room(){
   const r = canvas.getBoundingClientRect(), ph = isPhone(); let L = 16, R = 16, T = 74, B = TL.on ? (ph ? 150 : 100) : 84;
+  if(isLow()){ L = 70; T = 56; B = TL.on ? 88 : 12; }
   if(P.open){ if(ph) B = Math.max(B, el("panel").offsetHeight - (innerHeight - r.bottom)); else R = el("panel").offsetWidth + 28; }
   return { x:L, y:T, w:Math.max(80, r.width - L - R), h:Math.max(80, r.height - T - B) };
 }
@@ -456,7 +461,7 @@ canvas.addEventListener("pointermove", e=>{
   let x = G.o.x + dx/S.view.k, y = G.o.y + dy/S.view.k;                          /* ほかのカードの縦横にそろう位置で吸いつく */
   const near = 9/S.view.k;
   VIS.forEach(id=>{ if(id === G.id) return; const q = S.pos[id]; if(Math.abs(q.y - y) < near) y = q.y; if(Math.abs(q.x - x) < near) x = q.x; });
-  S.pos[G.id] = { x:Math.round(x), y:Math.round(y) }; const n = nodesEl.querySelector(".sel"); if(n) n.style.translate = S.pos[G.id].x + "px " + S.pos[G.id].y + "px"; drawWires();
+  S.pos[G.id] = { x:Math.round(x), y:Math.round(y) }; const n = nodesEl.querySelector(".sel"); if(n) n.style.transform = at2(S.pos[G.id]); drawWires();
 });
 function endCard(){ canvas.classList.remove("dragging"); if(G.moved){ S.sample = false; save(); drawTree(); toast("カードを動かしました（「整列」で元の並びに戻ります）"); } }
 function endPt(e){
@@ -511,15 +516,15 @@ function drawTop(){
 }
 function placePill(){
   const n = el("pill"), q = S.sel && S.pos[S.sel];
-  if(!q || PAIR.on || TL.on || !VIS.has(S.sel) || (G && G.t === "card" && G.moved) || (isPhone() && P.open)){ n.hidden = true; return; }
+  if(!q || PAIR.on || TL.on || !VIS.has(S.sel) || (G && G.t === "card" && G.moved) || ((isPhone() || isLow()) && P.open)){ n.hidden = true; return; }
   if(n.dataset.id !== S.sel || n.hidden){
     const full = KZ.parentsOf(S.sel, IX).length > 1;
     n.innerHTML = [["parent","親","up"],["spouse","配偶者","heart"],["child","子","down"],["sibling","きょうだい","sib"]].map(b=> '<button data-rel="' + b[0] + '"' + (b[0] === "parent" && full ? ' disabled title="両親とも登録済みです"' : '') + '>' + ic(b[2]) + '<span>' + b[1] + '</span></button>').join("") + '<i></i><button data-act="detail">' + ic("edit") + '<span>詳細</span></button>';
     n.dataset.id = S.sel; n.hidden = false;
   }
   const v = S.view, r = canvas.getBoundingClientRect(), w = n.offsetWidth, h = n.offsetHeight, cx = v.x + (q.x + DIM.W/2)*v.k, b = v.y + (q.y + DIM.H)*v.k + 9, t = v.y + q.y*v.k;
-  const maxY = r.height - 84 - h, y = b > maxY ? Math.max(62, Math.min(t - h - 40*v.k - 8, maxY)) : Math.max(62, b);
-  n.style.transform = "translate(" + Math.round(clamp(cx - w/2, 8, Math.max(8, r.width - w - (P.open && !isPhone() ? el("panel").offsetWidth + 24 : 8)))) + "px," + Math.round(y) + "px)";
+  const low = isLow(), maxY = r.height - (low ? 8 : 84) - h, y = b > maxY ? Math.max(62, Math.min(t - h - 40*v.k - 8, maxY)) : Math.max(62, b);
+  n.style.transform = "translate(" + Math.round(clamp(cx - w/2, low ? 70 : 8, Math.max(8, r.width - w - (P.open && !isPhone() ? el("panel").offsetWidth + 24 : 8)))) + "px," + Math.round(y) + "px)";
   n.classList.toggle("off", cx < -40 || cx > r.width + 40 || b < 0 || t > r.height);
 }
 
@@ -702,7 +707,7 @@ function openModal(title, body, foot, o){
   modal.innerHTML = '<div class="scrim' + (o.cls ? " " + o.cls : "") + '"><div class="dlg" role="dialog" aria-modal="true" aria-label="' + esc(title) + '"><div class="d-head"><h2>' + esc(title) + '</h2><button class="ib" data-close aria-label="閉じる">' + ic("x") + '</button></div><div class="d-body">' + body + '</div>' + (foot ? '<div class="d-foot">' + foot + '</div>' : '') + '</div></div>';
   if(!isPhone() || o.focus){ const f = $("[autofocus]", modal) || $(".d-body input:not([type=file]),.d-body select", modal); if(f) setTimeout(()=> f.focus(), 30); }
 }
-function closeModal(){ if(!modal.firstChild) return; modal.replaceChildren(); if(backTo && backTo.isConnected) backTo.focus({ preventScroll:true }); backTo = null; }
+function closeModal(){ if(!modal.firstChild) return; modal.textContent = ""; if(backTo && backTo.isConnected) backTo.focus({ preventScroll:true }); backTo = null; }
 modal.addEventListener("pointerdown", e=>{ if(e.target.classList.contains("scrim")) modal._out = true; else modal._out = false; });
 modal.addEventListener("click", e=>{ if(e.target.closest("[data-close]") || (modal._out && e.target.classList.contains("scrim"))) closeModal(); });
 modal.addEventListener("keydown", e=>{
@@ -984,7 +989,7 @@ document.addEventListener("click", e=>{
   const t = e.target.closest("[data-act],[data-rel],[data-go],[data-union],[data-mode]"); if(!t || t.disabled || t === el("app")) return; const d = t.dataset;
   if(d.mode) setMode(d.mode); else if(d.rel) addDialog(d.rel, S.sel); else if(d.go){ if(S.mode === "tree") jump(d.go, { panel:P.open && P.kind === "person" }); else{ S.sel = d.go; recompute(); P.edit = false; pBody.scrollTop = 0; drawPanel(); } } else if(d.union) unionDialog(d.union); else if(ACT[d.act]) ACT[d.act](t);
 });
-document.addEventListener("change", e=>{ if(e.target.id === "m-file" && e.target.files[0]) e.target.files[0].text().then(readBackup); });
+document.addEventListener("change", e=>{ if(e.target.id === "m-file" && e.target.files[0]) { const r = new FileReader(); r.onload = ()=> readBackup(r.result); r.readAsText(e.target.files[0]); } });
 el("p-body").addEventListener("toggle", e=>{ if(e.target.matches("details.sect")) P.kinOpen = e.target.open; }, true);
 
 /* 矢印キー：上は親、下は子、左右は同じ段のとなり */
@@ -1017,4 +1022,4 @@ el("z-pct").onclick = ()=> fit();
 let rsz = 0, lastW = innerWidth;
 addEventListener("resize", ()=>{ clearTimeout(rsz); rsz = setTimeout(()=>{ if(S.mode !== "tree"){ lastW = innerWidth; return; } applyView(); if(innerWidth !== lastW){ lastW = innerWidth; if(S.sel) centerOn(S.sel); else fit(); } }, 160); });
 addEventListener("pagehide", ()=>{ if(H.last != null) save(); });
-matchMedia("(prefers-color-scheme:dark)").addEventListener("change", ()=>{ themeColor(); });
+try{ matchMedia("(prefers-color-scheme:dark)").addEventListener("change", ()=>{ themeColor(); }); }catch(e){}
